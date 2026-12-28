@@ -79,6 +79,17 @@ public final class DashboardTest {
                 0f, 0, 0, new float[0], Collections.emptyList());
     }
 
+    private static Snapshot live(long end, boolean past, boolean input, Boolean worn) {
+        Snapshot demo = example(end);
+        List<Frame> frames = new ArrayList<>(demo.frames);
+        Frame last = frames.remove(frames.size() - 1);
+        frames.add(new Frame(end, last.durationMs, last.eventMs, last.pose, last.movement,
+                last.event, last.triggered, last.probs, last.deltaG, last.inferenceMs, last.eventScore, end + 1250L));
+        return new Snapshot(true, false, worn != null, Boolean.TRUE.equals(worn),
+                past ? "입력 지연 · 다음 판정 대기" : "측정 중", "워치 가속도", "",
+                input ? 25f : 0f, 1, 650, input ? demo.xyz : new float[0], frames, past, input);
+    }
+
     private Dashboard screen(boolean round) {
         Context context = RuntimeEnvironment.getApplication();
         return new Dashboard(context, round, replay -> clicks.add("start " + replay), () -> clicks.add("stop"),
@@ -203,6 +214,51 @@ public final class DashboardTest {
         assertNull(text(ui.screen, "마지막 판정"));
         assertNull(text(ui.screen, "지난 판정"));
         assertNotNull(text(ui.screen, "실시간 시작"));
+    }
+
+    @Test public void lateSamplesKeepLastDecisionWithoutAcceptingLabels() throws IOException {
+        Dashboard ui = screen(false);
+        ui.update(live(now - 2000, false, true, null));
+        assertNotNull(text(ui.screen, "측정  "));
+        assertNotNull(text(ui.screen, "판정까지 1.3초"));
+        assertNotNull(text(ui.screen, "모델 추론 1.42 ms"));
+        assertNotNull(text(ui.screen, "가속도 수신 중 · 착용 미확인"));
+        View button = text(ui.screen, "눕는 중");
+        assertTrue(button.isEnabled());
+        button.setPressed(true);
+        ui.update(live(now - 2000, true, false, null));
+        button.setPressed(false);
+        assertNotNull(text(ui.screen, "마지막 판정"));
+        assertNotNull(text(ui.screen, "가속도 수신 대기 · 착용 미확인"));
+        assertNull(text(ui.screen, "판정 맞음"));
+        assertFalse(button.isEnabled());
+        button.performClick();
+        assertTrue(clicks.isEmpty());
+        ui.update(live(now - 16000, false, true, null));
+        assertNotNull(text(ui.screen, "마지막 판정"));
+        assertNotNull(text(ui.screen, "초 전"));
+        assertFalse(button.isEnabled());
+        ui.update(live(now - 16000, true, false, null));
+        render(ui, "phone-delayed", 390, 844, false);
+        ui.update(live(System.currentTimeMillis() - 1500, false, true, null));
+        assertNotNull(text(ui.screen, "판정 맞음"));
+        assertTrue(button.isEnabled());
+    }
+
+    @Test public void offWristDisablesConfirmationEvenWithRecentResults() {
+        Dashboard ui = screen(false);
+        ui.update(new Snapshot(true, false, false, false, "첫 입력 대기", "워치 가속도", "",
+                0, 0, 0, new float[0], Collections.emptyList(), false, false));
+        assertNotNull(text(ui.screen, "가속도 수신 대기 · 착용 미확인"));
+        assertNull(text(ui.screen, "착용 중"));
+        assertNull(text(ui.screen, "마지막 판정"));
+        ui.update(live(now - 2000, false, true, false));
+        assertNotNull(text(ui.screen, "미착용"));
+        assertNull(text(ui.screen, "착용 미확인"));
+        assertNotNull(text(ui.screen, "마지막 판정"));
+        assertNull(text(ui.screen, "판정 맞음"));
+        assertFalse(text(ui.screen, "눕는 중").isEnabled());
+        assertNotNull(text(ui.screen, "기록 중지"));
     }
 
     @Test @Config(qualifiers = "ko-w204dp-h204dp-round-watch-xhdpi")

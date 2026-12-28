@@ -40,7 +40,7 @@ final class Dashboard {
     private final SimpleDateFormat clock = new SimpleDateFormat("HH:mm:ss", Locale.KOREA);
     private final String liveName;
     private LinearLayout startGroup, hero, labels, details, quality, welcome, plots;
-    private TextView heading, source, received, held, event, target, saved;
+    private TextView heading, source, received, held, event, target, saved, labelHint;
     private TextView poseText, moveText, condition, latency, rates, status, wear;
     private TextView transitions, inputDetail;
     private MotionIcon poseIcon, movementIcon;
@@ -48,7 +48,7 @@ final class Dashboard {
     private Button stop, confirm;
     private Frame shown;
     private long labelled;
-    private boolean inSession;
+    private boolean inSession, acceptsLabels;
 
     Dashboard(Context context, boolean watch, Consumer<Boolean> start, Runnable halt, LabelAction record) {
         this.context = context;
@@ -160,7 +160,7 @@ final class Dashboard {
     private void buildLabelPanel(LinearLayout section) {
         labels = panel(section, round ? 20 : 12);
         target = text(labels, "", round ? 13 : 17, INK, true, 0);
-        if (!round) text(labels, "누르면 표시된 판정에 한 번 기록해요", 13, SUBTLE, false, 4);
+        if (!round) labelHint = text(labels, "", 13, SUBTLE, false, 4);
         saved = text(labels, "", round ? 12 : 14, MINT, true, 4);
         text(labels, "자세와 이동", round ? 12 : 14, SUBTLE, true, 8);
         options("서기", "앉기", "눕기", "비이동", "걷기", "기타 이동");
@@ -170,7 +170,8 @@ final class Dashboard {
 
     private void submit(String action) {
         Frame selected = shown;
-        if (selected != null && selected.timeMs != labelled && record.record(action, selected.timeMs)) {
+        if (!acceptsLabels || selected == null || System.currentTimeMillis() - selected.timeMs > STALE) return;
+        if (selected.timeMs != labelled && record.record(action, selected.timeMs)) {
             labelled = selected.timeMs;
             if (confirm.getVisibility() == View.VISIBLE) write(confirm, "기록함");
             for (Button b : choices) b.setEnabled(false);
@@ -319,6 +320,22 @@ final class Dashboard {
         return seconds / 60 + "분 " + seconds % 60 + "초";
     }
 
+    private static String wearStatus(Snapshot data) {
+        if (data.replay) return "예시 입력";
+        if (data.wornKnown) return data.worn ? "착용 중" : "미착용";
+        if (!data.running) return "수집 종료";
+        return (data.recentInput ? "가속도 수신 중" : "가속도 수신 대기") + " · 착용 미확인";
+    }
+
+    private String decisionTime(boolean replay, boolean stale, long now) {
+        String at = time(shown.timeMs);
+        if (stale) return "마지막 판정  " + at + (replay ? "" : "  ·  " + elapsed(now - shown.timeMs) + " 전");
+        if (round) return at + "  ·  " + elapsed(shown.durationMs) + " 유지";
+        if (replay) return "판정  " + at;
+        long delay = Math.max(0, shown.completedMs - shown.timeMs);
+        return "측정  " + at + String.format(Locale.KOREA, "  ·  판정까지 %.1f초", delay / 1000.0);
+    }
+
     private void updateEvents(List<Frame> frames) {
         StringBuilder items = new StringBuilder();
         long previous = 0;
@@ -345,18 +362,23 @@ final class Dashboard {
         Frame newest = data.frames.isEmpty() ? null : data.frames.get(data.frames.size() - 1);
         if (!inSession && data.running) labelled = 0;
         inSession = data.running;
-        for (Button b : choices) if (b.isPressed()) return;
+        long now = System.currentTimeMillis();
+        boolean stale = data.historical || !data.running || (data.wornKnown && !data.worn)
+                || (newest != null && now - newest.timeMs > STALE);
+        if (acceptsLabels && newest != null && !stale) {
+            for (Button b : choices) if (b.isPressed()) return;
+        }
         shown = newest;
-        boolean stale = shown != null && (!data.running || System.currentTimeMillis() - shown.timeMs > STALE
-                || (data.wornKnown && !data.worn));
+        acceptsLabels = shown != null && !stale;
         startGroup.setVisibility(data.running ? View.GONE : View.VISIBLE);
         stop.setVisibility(data.running ? View.VISIBLE : View.GONE);
         hero.setVisibility(shown == null ? View.GONE : View.VISIBLE);
-        boolean canConfirm = shown != null && !stale && !shown.pose.equals("보류") && !shown.movement.equals("보류");
+        boolean canConfirm = acceptsLabels && !shown.pose.equals("보류") && !shown.movement.equals("보류");
         write(confirm, canConfirm ? labelled == shown.timeMs ? "기록함" : "판정 맞음" : "");
         labels.setVisibility(shown == null || !data.running ? View.GONE : View.VISIBLE);
         quality.setVisibility(data.running || shown != null ? View.VISIBLE : View.GONE);
         if (!round) {
+            write(labelHint, stale ? "새 판정이 도착하면 다시 기록할 수 있어요" : "누르면 표시된 판정에 한 번 기록해요");
             welcome.setVisibility(data.running || shown != null ? View.GONE : View.VISIBLE);
             details.setVisibility(data.running || shown != null ? View.VISIBLE : View.GONE);
             plots.setVisibility(details.getVisibility());
@@ -368,7 +390,7 @@ final class Dashboard {
         boolean compact = round && data.running && !stale && shown != null;
         write(status, compact ? "" : data.status);
         if (round) write(inputDetail, compact ? data.status : "");
-        write(wear, data.replay ? "예시 입력" : !data.wornKnown ? "착용 정보 없음" : data.worn ? "착용 중" : "미착용");
+        write(wear, wearStatus(data));
         write(rates, String.format(Locale.KOREA, "%.1f Hz  ·  %,d개  ·  공백 %d회", data.hz, data.samples, data.gaps));
         if (shown == null) {
             write(latency, "");
@@ -380,23 +402,22 @@ final class Dashboard {
             return;
         }
         String at = time(shown.timeMs);
-        String prefix = stale ? "마지막 판정  " : round ? "" : "판정  ";
-        write(received, prefix + at + (round && !stale ? "  ·  " + elapsed(shown.durationMs) + " 유지" : ""));
+        write(received, decisionTime(data.replay, stale, now));
         received.setTextColor(stale ? AMBER : SUBTLE);
         poseIcon.show(shown.pose);
         movementIcon.show(shown.movement);
         write(poseText, shown.pose);
         write(moveText, shown.movement);
-        write(held, round ? "" : "유지  " + elapsed(shown.durationMs));
+        write(held, round ? "" : (stale ? "당시 유지 시간  " : "유지  ") + elapsed(shown.durationMs));
         updateEvents(data.frames);
         write(target, (stale ? "지난 판정  " : "직접 확인  ") + at);
         String s = data.lastLabel;
         write(saved, labelled == shown.timeMs ? "이 구간 기록함" : s.isEmpty() ? "" : "기록  " + s);
         for (Button b : choices) {
-            b.setEnabled(shown.timeMs != labelled);
+            b.setEnabled(acceptsLabels && shown.timeMs != labelled);
             b.setAlpha(b.isEnabled() ? 1f : .6f);
         }
-        write(latency, String.format(Locale.KOREA, "추론 %.2f ms", shown.inferenceMs));
+        write(latency, String.format(Locale.KOREA, "모델 추론 %.2f ms", shown.inferenceMs));
         String gate = shown.triggered ? "검출기 실행" : "검출기 생략";
         write(condition, String.format(Locale.KOREA, "Δa %.3f g · %s", shown.deltaG, gate));
         if (!round) {

@@ -40,7 +40,7 @@ public final class CaptureService extends Service implements SourceSink {
     private Journal log;
     private BufferedReader fixture;
     private volatile boolean closing;
-    private boolean started, replay;
+    private boolean started, replay, awaitingFrame = true;
     private Boolean worn;
     private String status = "입력 대기", label = "";
     private long lastDelivery, lastSample = -1, published, sinceNs, count, nextTick, anchorMs;
@@ -165,6 +165,23 @@ public final class CaptureService extends Service implements SourceSink {
         submit(() -> accept(timeNs, epochMs, x, y, z));
     }
 
+    @Override public void samples(long[] times, float[] values, int length, long anchorNs, long anchorMs) {
+        if (length < 1 || length > 64 || length > times.length || length * 3 > values.length)
+            throw new IllegalArgumentException("Invalid batch size");
+        long[] copy = Arrays.copyOf(times, length);
+        float[] axes = Arrays.copyOf(values, length * 3);
+        submit(() -> {
+            for (int i = 0; i < length && !closing; i++) {
+                accept(copy[i], anchorMs - (anchorNs - copy[i]) / 1_000_000L,
+                        axes[3 * i], axes[3 * i + 1], axes[3 * i + 2]);
+            }
+        });
+    }
+
+    @Override public void notice(String reason, long referenceNs) {
+        submit(() -> diagnostic("notice", reason, referenceNs));
+    }
+
     private void accept(long ns, long ms, float x, float y, float z) {
         if (Boolean.FALSE.equals(worn) || ns <= lastSample || ns < 0) return;
         if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
@@ -193,22 +210,25 @@ public final class CaptureService extends Service implements SourceSink {
         if (r != null) {
             float cost = (System.nanoTime() - before) * 1e-6f;
             long wall = ms - (ns - r.timeNs) / 1_000_000;
-            if (!replay && delivery.onDecision(System.currentTimeMillis() - wall))
+            long completedMs = System.currentTimeMillis();
+            if (!replay && delivery.onDecision(completedMs - wall))
                 diagnostic(delivery.stale() ? "delayed" : "resumed", "판정 시각 확인", r.timeNs);
             String pose = POSTURE[1 + r.pose], movement = MOVEMENT[1 + r.movement];
-            Frame prev = frames.isEmpty() ? null : frames.get(frames.size()-1);
+            Frame prev = awaitingFrame || frames.isEmpty() ? null : frames.get(frames.size()-1);
+            if (awaitingFrame) frames.clear();
+            awaitingFrame = false;
             if (prev == null || !prev.pose.equals(pose) || !prev.movement.equals(movement)) sinceNs = r.timeNs;
             WristRecognizer.Event last = r.events.isEmpty() ? null : r.events.get(r.events.size()-1);
             Frame frame = new Frame(wall, (r.timeNs - sinceNs)/1_000_000,
                     last == null ? 0 : wall - (r.timeNs - last.timeNs)/1_000_000,
                     pose, movement, last == null ? "" : EVENT[last.code], r.triggered, r.probabilities,
-                    r.deltaG, cost, last == null ? 0 : last.confidence);
+                    r.deltaG, cost, last == null ? 0 : last.confidence, completedMs);
             if (frames.size() == 240) frames.remove(0);
             frames.add(frame);
             status = replay ? "합성 신호 재생 중" : delivery.stale() ? "이전 표본 처리 중" : "실시간 분석 중";
             try { log.record(frame, r, gaps, worn, hz); }
             catch (IOException ex) { fail(ex); }
-        } else if (frames.isEmpty()) status = "첫 5초 수집 중";
+        } else if (awaitingFrame) status = frames.isEmpty() ? "첫 5초 수집 중" : "새 구간 수집 중 · 이전 판정 표시";
         if (r != null || lastDelivery - published >= 400) publish();
     }
 
@@ -243,14 +263,15 @@ public final class CaptureService extends Service implements SourceSink {
         lastSample = -1;
         hz = 0;
         size = 0;
-        frames.clear();
+        awaitingFrame = true;
+        if (!gap) frames.clear();
         model.reset();
         status = reason;
         publish();
     }
 
     private void saveLabel(Intent i) {
-        if (delivery.stale()) return;
+        if (delivery.stale() || awaitingFrame) return;
         long when = i.getLongExtra("when", 0);
         for (Frame f : frames) if (f.timeMs == when) {
             try {
@@ -270,11 +291,12 @@ public final class CaptureService extends Service implements SourceSink {
     }
 
     private Snapshot view(boolean running) {
-        if (delivery.stale()) return new Snapshot(running, replay, worn != null, Boolean.TRUE.equals(worn),
-                status, LiveSource.name(), label, 0, gaps, count, new float[0], java.util.Collections.emptyList());
+        boolean recent = running && lastSample >= 0 && !delivery.stale()
+                && SystemClock.elapsedRealtime() - lastDelivery <= 7000;
         return new Snapshot(running, replay, worn != null, Boolean.TRUE.equals(worn), status,
-                replay ? "합성 신호" : LiveSource.name(), label, hz, gaps, count,
-                Arrays.copyOf(plot, size), frames);
+                replay ? "합성 신호" : LiveSource.name(), label, recent ? hz : 0f, gaps, count,
+                Arrays.copyOf(plot, recent || replay ? size : 0), frames,
+                !replay && (awaitingFrame || delivery.stale()), recent);
     }
 
     @Override public IBinder onBind(Intent i) { return null; }

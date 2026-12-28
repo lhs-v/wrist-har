@@ -27,6 +27,9 @@ final class Journal {
             columns.append(",raw").append(i).append(",filtered").append(i);
         }
         append("states", columns.toString(), row.toString());
+        if (prefix.equals("live-")) append("timing", "time_ms,source_ns,completed_ms,delay_ms",
+                frame.timeMs + "," + result.timeNs + "," + frame.completedMs + ","
+                        + (frame.completedMs - frame.timeMs));
         for (WristRecognizer.Event event : result.events) {
             long peak = frame.timeMs - (result.timeNs - event.timeNs) / 1_000_000;
             append("events", "decision_ms,peak_ms,direction,score",

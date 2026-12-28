@@ -22,7 +22,8 @@ public final class Demo {
     }
     public static boolean label(Context context, String value, long timeMs) {
         Snapshot snapshot = latest;
-        if (!snapshot.running || value == null || value.isEmpty() || value.length() > 40) return false;
+        if (!snapshot.running || snapshot.historical || snapshot.wornKnown && !snapshot.worn
+                || value == null || value.isEmpty() || value.length() > 40) return false;
         for (Frame f : snapshot.frames) {
             if (f.timeMs == timeMs) {
                 context.startService(new Intent(context, CaptureService.class).setAction("label")

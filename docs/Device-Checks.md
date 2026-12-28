@@ -49,9 +49,10 @@ Wear OS 워치 한 대의 32비트 ARM 런타임에서 3분 길이의 합성 입
 | states.csv | hz는 표본 간격으로 추정한 입력률, gaps는 공백·초기화 누계, latency_ms는 결과를 생성한 SDK 호출 시간. triggered는 추가 계산 여부, delta_g는 트리거 크기, raw0…12 및 filtered0…12는 필터 전후 점수 |
 | events.csv | decision_ms는 이벤트가 검출된 창의 종료 시각, peak_ms는 추정 동작 시각, direction은 네 방향 코드, score는 전환 확률 |
 | labels.csv | decision_ms는 사용자가 본 판정 시각, response_ms는 실제 입력 시각, label은 한 번에 선택한 값. 응답은 학습 정답으로 자동 적용되지 않음 |
-| diagnostics.csv | delayed는 전달 지연, resumed는 최신 판정으로 복귀, reset은 이력 초기화, wear는 착용에 따른 경계임. reason은 사유, last_sample_ns는 마지막 입력, reference_ns는 공백 다음 표본 또는 판정의 시각, quiet_ms는 마지막 수신 이후 경과 시간. 해당 시각이 없으면 −1 |
+| live-timing.csv | time_ms와 source_ns는 원래 판정 시각, completed_ms는 실제 처리 완료 시각, delay_ms는 두 달력 시각의 차이임. 모델 1회 실행 시간은 states.csv의 latency_ms로 별도 기록함. 기기 간 시각 차이나 달력 변경의 영향을 받을 수 있음 |
+| diagnostics.csv | notice는 입력부 알림, delayed는 전달 지연, resumed는 최신 판정으로 복귀, reset은 이력 초기화, wear는 착용에 따른 경계임. reason은 사유, last_sample_ns는 마지막 입력, reference_ns는 공백 다음 표본 또는 판정의 시각, quiet_ms는 마지막 수신 이후 경과 시간. 해당 시각이 없으면 −1 |
 
-화면을 끈 상태에서도 판정 **시각이 계속 증가하는지** 확인함. 한 기기에서 측정 중 서비스가 실행되고 있는데도 가속도 전달이 밀린 사례가 있었음. 서비스 실행 여부만으로 연속 수집을 판정하기 어려움. 7초를 넘긴 지연은 과거 판정을 숨기며, 이력 유지 여부는 이후 수신한 실제 표본 간격과 입력부의 연결 상태로 정함.
+화면을 끈 상태에서도 판정 **시각이 계속 증가하는지** 확인함. 한 기기에서 측정 중 서비스가 실행되고 있는데도 가속도 전달이 밀린 사례가 있었음. 서비스 실행 여부만으로 연속 수집을 판정하기 어려움. 7초를 넘긴 지연이나 이력 초기화가 생기면 과거 결과를 [마지막 판정](figures/phone-delayed.png)으로 표시하고 해당 판정의 라벨 입력을 잠금. 이력 유지 여부는 이후 수신한 실제 표본 간격과 입력부의 연결 상태로 정함. 명시적인 미착용이 확인되면 판정을 비움.
 
 워치를 들어 화면을 보는 동작이 라벨과 섞일 수 있어 판정 시각과 응답 시각을 분리함. 두 시각 사이의 센서 구간과 바로 뒤의 동작은 별도 표시해 검토함. 미응답을 오답으로 간주하지 않음.
 
@@ -59,6 +60,7 @@ Wear OS 워치 한 대의 32비트 ARM 런타임에서 3분 길이의 합성 입
 adb -s WATCH_SERIAL exec-out run-as dev.wristhar.demo cat files/live-states.csv > watch-live.csv
 adb -s WATCH_SERIAL exec-out run-as dev.wristhar.demo cat files/live-diagnostics.csv > watch-diagnostics.csv
 adb -s PHONE_SERIAL exec-out run-as dev.wristhar.demo cat files/live-states.csv > phone-live.csv
+adb -s PHONE_SERIAL exec-out run-as dev.wristhar.demo cat files/live-timing.csv > phone-timing.csv
 python tools/compare.py watch-live.csv phone-live.csv --tolerance-ms 250
 ~~~
 

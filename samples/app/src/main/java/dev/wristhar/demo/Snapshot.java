@@ -5,7 +5,7 @@ import java.util.Collections;
 import java.util.ArrayList;
 
 public final class Snapshot {
-    public final boolean running, replay, wornKnown, worn;
+    public final boolean running, replay, wornKnown, worn, historical, recentInput;
     public final String status, source, lastLabel;
     public final float hz;
     public final int gaps;
@@ -16,6 +16,15 @@ public final class Snapshot {
     public Snapshot(boolean running, boolean replay, boolean wornKnown, boolean worn, String status,
                     String source, String lastLabel, float hz, int gaps, long samples,
                     float[] xyz, List<Frame> frames) {
+        this(running, replay, wornKnown, worn, status, source, lastLabel, hz, gaps, samples, xyz, frames,
+                false, running && xyz.length > 0);
+    }
+
+    public Snapshot(boolean running, boolean replay, boolean wornKnown, boolean worn, String status,
+                    String source, String lastLabel, float hz, int gaps, long samples,
+                    float[] xyz, List<Frame> frames, boolean historical, boolean recentInput) {
+        this.historical = historical;
+        this.recentInput = recentInput;
         this.running = running;
         this.replay = replay;
         this.wornKnown = wornKnown;

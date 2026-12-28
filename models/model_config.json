@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "model": "G",
+  "split": 0,
+  "opset": 17,
+  "sample_hz": 10,
+  "window_samples": 50,
+  "stride_samples": 25,
+  "gravity_ms2": 9.80665,
+  "gate_g": 0.24650973081588745,
+  "threshold": 0.99,
+  "groups": {
+    "pose": [
+      "upright",
+      "seated",
+      "lying"
+    ],
+    "movement": [
+      "still",
+      "walk",
+      "other"
+    ],
+    "vehicle": [
+      "control",
+      "vehicle"
+    ],
+    "change": [
+      "same",
+      "sit_down",
+      "stand_up",
+      "lie_down",
+      "rise"
+    ]
+  },
+  "filter": {
+    "posture": 0.997,
+    "motion": 0.65,
+    "power": 0.5,
+    "change": 0.75,
+    "anchor": 0.4,
+    "correction": 0,
+    "physical": true,
+    "vehicle": 0.91
+  },
+  "policy": {
+    "pose": 0.97,
+    "moving": 0.62,
+    "lie": 0.97,
+    "motor": 0.8,
+    "event": 0.7,
+    "repeat": 2,
+    "retain": 3
+  },
+  "raw": 0.2,
+  "state": {
+    "file": "state_model.onnx",
+    "sha256": "e31520c56d4fe4d0479684fc2494a2b6642ce9a399c3dd6c9f2185933bf3e50b",
+    "params": 86013,
+    "inputs": {
+      "wave": [
+        1,
+        70,
+        15
+      ],
+      "acc": [
+        1,
+        50,
+        3
+      ],
+      "phase": [
+        1
+      ],
+      "fresh": [
+        1
+      ],
+      "history": [
+        1,
+        47,
+        30
+      ],
+      "filled": [
+        1
+      ]
+    },
+    "outputs": {
+      "probs": [
+        1,
+        13
+      ],
+      "token": [
+        1,
+        30
+      ]
+    }
+  },
+  "transition": {
+    "file": "transition_model.onnx",
+    "sha256": "cb70db2e963edf54e6be86d84a1602b169abd7d3cf469abdf71bdf87e1178771",
+    "params": 22021,
+    "inputs": {
+      "wave": [
+        1,
+        50,
+        15
+      ]
+    },
+    "outputs": {
+      "probs": [
+        1,
+        50,
+        5
+      ]
+    }
+  }
+}

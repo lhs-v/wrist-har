@@ -1,0 +1,14 @@
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+    }
+}
+rootProject.name = 'wrist-har'
+include ':har-sdk', ':app', ':validation'
+project(':app').projectDir = file('samples/app')

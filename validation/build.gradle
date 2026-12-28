@@ -1,0 +1,32 @@
+plugins {
+    id 'java'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['jvm', '../har-sdk/src/main/java']
+            exclude '**/AndroidModels.java'
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime:1.29.0'
+}
+
+tasks.register('verifyStream', JavaExec) {
+    group = 'verification'
+    description = 'Replay synthetic 10 Hz samples through the shared inference SDK.'
+    dependsOn classes
+    mainClass = 'dev.wristhar.validation.VerifyStream'
+    classpath = sourceSets.main.runtimeClasspath
+    workingDir = rootProject.projectDir
+}
+
+check.dependsOn verifyStream

@@ -27,6 +27,7 @@ final class Graph implements AutoCloseable {
             if (state) {
                 port(inputs, "acc", 1, 50, 3);
                 port(inputs, "history", 1, 47, 30);
+                if (session.getInputNames().contains("history_mask")) port(inputs, "history_mask", 1, 47, 1);
                 port(inputs, "filled", 1);
                 port(inputs, "fresh", 1);
                 port(inputs, "phase", 1);
@@ -50,6 +51,8 @@ final class Graph implements AutoCloseable {
         buffers.put(key, b);
         ports.put(key, OnnxTensor.createTensor(env, b, dimensions));
     }
+
+    boolean supportsMask() { return inputs.containsKey("history_mask"); }
 
     void put(String key, float[] data, int start) {
         FloatBuffer b = buffers.get(key);

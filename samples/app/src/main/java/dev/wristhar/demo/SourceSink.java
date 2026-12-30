@@ -13,4 +13,6 @@ public interface SourceSink {
     void unknownWear();
     void status(String status);
     void reset(String reason);
+    default void interrupt(String reason) { reset(reason); }
+    default void endSession(String reason) { reset(reason); }
 }

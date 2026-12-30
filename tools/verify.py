@@ -75,6 +75,7 @@ class Stream:
             "phase": np.array([(-index) % 4], np.float32),
             "fresh": np.array([index == 0], np.float32),
             "history": self.history,
+            "history_mask": np.ones((1, 47, 1), np.float32),
             "filled": np.array([min(index, 47)], np.float32),
         }
         probabilities, token = self.state.run(["probs", "token"], batch)
@@ -110,7 +111,38 @@ def replay(stream=None):
                 yield (ns, *result)
 
 
+def check_mask():
+    net = session("state")
+    inputs = {x.name: np.zeros(x.shape, np.float32) for x in net.get_inputs()}
+    inputs["filled"][:] = 47
+    inputs["fresh"][:] = 1
+    inputs["acc"][:, :, 2] = 1
+    inputs["wave"][:, 20:, 2] = 1
+    inputs["wave"][:, 20:, 12] = 1
+    rng = np.random.default_rng(29)
+    inputs["history"][:] = rng.normal(size=inputs["history"].shape)
+    inputs["history_mask"][:, :-3] = 1
+    first = net.run(None, inputs)
+    inputs["history"][:, -3:] = 30
+    masked = net.run(None, inputs)
+    for a, b in zip(first, masked, strict=True):
+        np.testing.assert_allclose(a, b, atol=1.e-7, rtol=0)
+    inputs["history_mask"][:] = 1
+    visible = net.run(None, inputs)
+    if np.allclose(first[0], visible[0]):
+        raise AssertionError("Mask has no effect on the state graph")
+    inputs["history_mask"][:] = 0
+    empty = net.run(None, inputs)
+    inputs["filled"][:] = 0
+    inputs["history_mask"][:] = 1
+    cold = net.run(None, inputs)
+    for a, b in zip(empty, cold, strict=True):
+        np.testing.assert_allclose(a, b, atol=1.e-7, rtol=0)
+    print("OK   sparse history excludes masked tokens from values and counts")
+
+
 def check():
+    check_mask()
     windows = calls = 0
     peaks = np.zeros(4, dtype=np.int32)
     errors = np.zeros(3)

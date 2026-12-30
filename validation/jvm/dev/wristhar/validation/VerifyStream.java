@@ -176,6 +176,53 @@ public final class VerifyStream {
         System.out.println("PASS  25 Hz resampling, gap recovery, reordering, wear, reset and nonfinite inputs");
     }
 
+    private void gaps() throws Exception {
+        model.reset();
+        noOutput(0, 49);
+        require(stationary(49).historyWindows == 1, "First history");
+        model.interrupt();
+        noOutput(50, 24);
+        Result adjacent = stationary(74);
+        require(adjacent.interrupted && adjacent.gapNs == 0 && adjacent.historyWindows == 2,
+                "A notice without lost samples broke the stream");
+        model.interrupt();
+        model.interrupt();
+        noOutput(100, 49);
+        Result recovered = stationary(149);
+        require(recovered.gapNs == 26 * TICK && recovered.historyWindows == 3 && recovered.missingWindows == 2,
+                "The skipped time must be masked");
+        require(recovered.events.isEmpty() && !recovered.triggered, "No invented transition across loss");
+        noOutput(150, 24);
+        Result next = stationary(174);
+        require(next.historyWindows == 4 && next.missingWindows == 2 && next.gapNs == 0 && !next.interrupted,
+                "History after recovery");
+        Result full = null;
+        for (int i = 175; i <= 1349; i++) full = stationary(i);
+        require(full != null && full.historyWindows == 48 && full.missingWindows == 0, "Old gap did not age out");
+        noOutput(1449, 49);
+        Result limit = stationary(1498);
+        require(limit.gapNs == WristRecognizer.HISTORY_GAP_NS && limit.historyWindows == 43
+                && limit.missingWindows == 5, "10 second limit or timestamp expiry");
+        noOutput(1599, 49);
+        Result cold = stationary(1648);
+        require(cold.historyWindows == 1 && cold.missingWindows == 0 && cold.gapNs == 101 * TICK,
+                "Long outage reused previous features");
+        model.interrupt();
+        model.setWorn(false);
+        model.setWorn(true);
+        noOutput(1649, 49);
+        Result wear = stationary(1698);
+        require(wear.historyWindows == 1 && !wear.interrupted && wear.gapNs == 0, "Wear boundary leaked");
+        require(WristRecognizer.carryReliability(1, .99f, 10000) >= WristRecognizer.MIN_CARRY
+                && WristRecognizer.carryReliability(1, .99f, 10001) == 0
+                && WristRecognizer.carryReliability(2, .999f, 1) == 0
+                && WristRecognizer.carryReliability(-1, .999f, 1) == 0
+                && WristRecognizer.carryReliability(0, .95f, 5000) < WristRecognizer.MIN_CARRY
+                && WristRecognizer.carryReliability(0, .99f, 2500) > WristRecognizer.carryReliability(0, .99f, 2501),
+                "Prior display eligibility");
+        System.out.println("PASS  notice, masked time slots, expiry, 10s boundary, wear isolation, prior reliability");
+    }
+
     public static void main(String[] args) throws Exception {
         byte[] state = Files.readAllBytes(Path.of("models", "state_model.onnx"));
         byte[] event = Files.readAllBytes(Path.of("models", "transition_model.onnx"));
@@ -183,6 +230,7 @@ public final class VerifyStream {
             VerifyStream tests = new VerifyStream(recognizer);
             tests.replay();
             tests.diagnostics();
+            tests.gaps();
             tests.report();
         }
     }

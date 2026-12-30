@@ -9,6 +9,20 @@ import java.util.List;
 public final class WristRecognizer implements AutoCloseable {
     public static final long STEP_NS = 100_000_000L;
     public static final long MAX_GAP_NS = 250_000_000L;
+    public static final long HISTORY_GAP_NS = 10_000_000_000L;
+    public static final long CARRY_LIMIT_MS = 10_000L;
+    public static final float MIN_CARRY = .90f;
+    private static final float[][][] CARRY = {
+            {{.73313f,.73003f,.72662f,.72343f},{.92797f,.92675f,.92598f,.92492f},{.98909f,.98868f,.98789f,.98745f}},
+            {{.82666f,.82496f,.82332f,.82151f},{.92330f,.92323f,.92293f,.92238f},{.98982f,.98981f,.98981f,.98981f}}
+    };
+
+    public static float carryReliability(int pose, float score, long elapsedMs) {
+        if (pose < 0 || pose >= CARRY.length || !Float.isFinite(score) || score < .88f || score > 1.00001f
+                || elapsedMs < 0 || elapsedMs > CARRY_LIMIT_MS) return 0;
+        int band = score >= .995f ? 2 : score >= .97f ? 1 : 0;
+        return CARRY[pose][band][(int)(Math.max(0, elapsedMs - 1) / 2500)];
+    }
     public static final float GATE_G = 0.24650973081588745f;
     public static final int UNKNOWN = -1, UPRIGHT = 0, SEATED = 1, LYING = 2;
     public static final int STILL = 0, WALK = 1, OTHER = 2;
@@ -28,12 +42,20 @@ public final class WristRecognizer implements AutoCloseable {
     public static final class Result {
         public final long timeNs;
         public final int pose, movement;
+        public final int historyWindows, missingWindows;
+        public final long gapNs;
+        public final boolean interrupted;
         public final float deltaG;
         public final boolean triggered;
         public final float[] probabilities, scores, temporal;
         public final List<Event> events;
-        Result(long time, TemporalFilter filter, float delta, float[] p, float[] timeline, List<Event> events) {
+        Result(long time, TemporalFilter filter, float delta, float[] p, float[] timeline, List<Event> events,
+               TimedHistory history, long gap, boolean interruption) {
             timeNs = time;
+            historyWindows = history.valid + 1;
+            missingWindows = history.span - history.valid;
+            gapNs = gap;
+            interrupted = interruption;
             pose = filter.pose();
             movement = filter.movement();
             deltaG = delta;
@@ -48,9 +70,10 @@ public final class WristRecognizer implements AutoCloseable {
     private final Graph state, event;
     private final FeatureBuffer data = new FeatureBuffer();
     private final TemporalFilter filter = new TemporalFilter();
-    private final float[] tokens = new float[47*30];
+    private final TimedHistory history = new TimedHistory();
     private final long[][] ends = new long[5][2], peaks = new long[5][2];
-    private int filled;
+    private long pendingGap;
+    private boolean interrupted;
     private long previous = -1, next, gaps;
     private float px, py, pz;
     private boolean closed, paused;
@@ -71,11 +94,20 @@ public final class WristRecognizer implements AutoCloseable {
     }
 
     public void reset() {
+        history.reset();
+        pendingGap = 0;
+        interrupted = false;
+        resetWave();
+    }
+
+    public void interrupt() {
+        if (previous >= 0) interrupted = true;
+    }
+
+    private void resetWave() {
         data.reset();
         filter.reset();
-        filled = 0;
         previous = -1;
-        Arrays.fill(tokens, 0);
         for (long[] last : ends) Arrays.fill(last, -1);
     }
 
@@ -98,7 +130,9 @@ public final class WristRecognizer implements AutoCloseable {
         }
         if (previous >= 0 && timeNs - previous > MAX_GAP_NS) {
             gaps++;
-            reset();
+            pendingGap = Math.max(pendingGap, timeNs - previous);
+            if (pendingGap > HISTORY_GAP_NS || !state.supportsMask()) history.reset();
+            resetWave();
         }
         if (previous < 0) next = timeNs;
         Result answer = null;
@@ -123,14 +157,11 @@ public final class WristRecognizer implements AutoCloseable {
         try {
             state.put("wave", data.wave, 0);
             state.put("acc", data.acceleration, 0);
-            state.put("history", tokens, 0);
+            history.prepare(state, time);
             state.scalar("phase", data.phase());
-            state.scalar("filled", filled);
             state.scalar("fresh", data.first() ? 1 : 0);
             float[] p = state.predict(13);
-            System.arraycopy(tokens, 30, tokens, 0, tokens.length - 30);
-            state.read("token", tokens, tokens.length - 30);
-            filled = Math.min(47, filled + 1);
+            history.append(state, time);
             filter.apply(p);
             float delta = data.delta();
             float[] temporal;
@@ -141,7 +172,11 @@ public final class WristRecognizer implements AutoCloseable {
                 temporal = new float[250];
                 for (int i = 0; i < 250; i += 5) temporal[i] = 1;
             }
-            return new Result(time, filter, delta, p, temporal, locate(temporal, time));
+            Result result = new Result(time, filter, delta, p, temporal, locate(temporal, time),
+                    history, pendingGap, interrupted);
+            pendingGap = 0;
+            interrupted = false;
+            return result;
         } catch (RuntimeException | OrtException ex) {
             reset();
             throw new IllegalStateException("Inference failed", ex);

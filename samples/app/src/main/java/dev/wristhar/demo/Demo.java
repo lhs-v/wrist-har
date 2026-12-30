@@ -23,6 +23,7 @@ public final class Demo {
     public static boolean label(Context context, String value, long timeMs) {
         Snapshot snapshot = latest;
         if (!snapshot.running || snapshot.historical || snapshot.wornKnown && !snapshot.worn
+                || !snapshot.replay && System.currentTimeMillis() - timeMs > 8000
                 || value == null || value.isEmpty() || value.length() > 40) return false;
         for (Frame f : snapshot.frames) {
             if (f.timeMs == timeMs) {

@@ -40,7 +40,12 @@ public final class CaptureService extends Service implements SourceSink {
     private Journal log;
     private BufferedReader fixture;
     private volatile boolean closing;
-    private boolean started, replay, awaitingFrame = true;
+    private boolean started, replay, awaitingFrame = true, boundaryPending;
+    private int previousPose = WristRecognizer.UNKNOWN;
+    private float previousScore;
+    private float loggedPrior;
+    private long priorTime;
+    private long earliestLabel = Long.MAX_VALUE;
     private Boolean worn;
     private String status = "입력 대기", label = "";
     private long lastDelivery, lastSample = -1, published, sinceNs, count, nextTick, anchorMs;
@@ -136,6 +141,7 @@ public final class CaptureService extends Service implements SourceSink {
             diagnostic("delayed", status, -1);
             publish();
         }
+        if (loggedPrior > 0) updatePrior(System.currentTimeMillis());
         loop.postDelayed(this::checkAge, 1000);
     }
 
@@ -154,7 +160,7 @@ public final class CaptureService extends Service implements SourceSink {
         if (!loop.post(() -> {
             try {
                 if (closing) return;
-                if (overflow.getAndSet(false) && model != null) discontinuity("처리 지연 · 다시 수집 중", true);
+                if (overflow.getAndSet(false) && model != null) interrupt("처리 지연 · 다시 수집 중", -1);
                 action.run();
             } catch (RuntimeException ex) { fail(ex); }
             finally { waiting.decrementAndGet(); }
@@ -186,16 +192,21 @@ public final class CaptureService extends Service implements SourceSink {
         if (Boolean.FALSE.equals(worn) || ns <= lastSample || ns < 0) return;
         if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
                 || Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))) > 5000) {
-            discontinuity("범위 밖 입력", true);
+            endSegment("범위 밖 입력", true);
             return;
         }
-        if (lastSample >= 0 && ns - lastSample > WristRecognizer.MAX_GAP_NS)
-            discontinuity("입력 공백 · 다시 수집 중", true, ns);
-        if (lastSample >= 0) {
+        boolean gap = lastSample >= 0 && ns - lastSample > WristRecognizer.MAX_GAP_NS;
+        if (gap && !boundaryPending) interrupt("입력 공백 · 다시 수집 중", ns);
+        if (gap) {
+            if (ns - lastSample > WristRecognizer.HISTORY_GAP_NS) previousPose = WristRecognizer.UNKNOWN;
+            size = 0;
+            hz = 0;
+        } else if (lastSample >= 0) {
             float current = 1e9f / (ns - lastSample);
             hz = hz == 0 ? current : hz * .9f + current * .1f;
         }
         lastSample = ns;
+        boundaryPending = false;
         lastDelivery = SystemClock.elapsedRealtime();
         count++;
         if (size == 150) {
@@ -214,8 +225,10 @@ public final class CaptureService extends Service implements SourceSink {
             if (!replay && delivery.onDecision(completedMs - wall))
                 diagnostic(delivery.stale() ? "delayed" : "resumed", "판정 시각 확인", r.timeNs);
             String pose = POSTURE[1 + r.pose], movement = MOVEMENT[1 + r.movement];
-            Frame prev = awaitingFrame || frames.isEmpty() ? null : frames.get(frames.size()-1);
-            if (awaitingFrame) frames.clear();
+            Frame prev = r.gapNs > 0 || (awaitingFrame && !r.interrupted) || frames.isEmpty()
+                    ? null : frames.get(frames.size()-1);
+            previousPose = r.pose;
+            previousScore = r.pose >= 0 ? r.scores[r.pose] : 0;
             awaitingFrame = false;
             if (prev == null || !prev.pose.equals(pose) || !prev.movement.equals(movement)) sinceNs = r.timeNs;
             WristRecognizer.Event last = r.events.isEmpty() ? null : r.events.get(r.events.size()-1);
@@ -223,12 +236,18 @@ public final class CaptureService extends Service implements SourceSink {
                     last == null ? 0 : wall - (r.timeNs - last.timeNs)/1_000_000,
                     pose, movement, last == null ? "" : EVENT[last.code], r.triggered, r.probabilities,
                     r.deltaG, cost, last == null ? 0 : last.confidence, completedMs);
-            if (frames.size() == 240) frames.remove(0);
+            if (!frames.isEmpty() && wall <= frames.get(frames.size()-1).timeMs) {
+                frames.clear();
+                earliestLabel = Long.MAX_VALUE;
+            }
+            if (earliestLabel == Long.MAX_VALUE) earliestLabel = wall;
+            while (!frames.isEmpty() && (frames.size() >= 240 || wall - frames.get(0).timeMs >= 60_000))
+                frames.remove(0);
             frames.add(frame);
             status = replay ? "합성 신호 재생 중" : delivery.stale() ? "이전 표본 처리 중" : "실시간 분석 중";
             try { log.record(frame, r, gaps, worn, hz); }
             catch (IOException ex) { fail(ex); }
-        } else if (awaitingFrame) status = frames.isEmpty() ? "첫 5초 수집 중" : "새 구간 수집 중 · 이전 판정 표시";
+        } else if (awaitingFrame) status = frames.isEmpty() ? "첫 5초 수집 중" : "입력 재개 · 새 판정 대기";
         if (r != null || lastDelivery - published >= 400) publish();
     }
 
@@ -240,15 +259,12 @@ public final class CaptureService extends Service implements SourceSink {
         worn = value;
         model.setWorn(value);
         if (Boolean.FALSE.equals(value) || Boolean.FALSE.equals(old))
-            discontinuity(Boolean.FALSE.equals(value) ? "워치 미착용" : "입력 대기", false);
+            endSegment(Boolean.FALSE.equals(value) ? "워치 미착용" : "입력 대기", false);
         else publish();
     }
     @Override public void status(String value) { submit(() -> { status = value; publish(); }); }
-    @Override public void reset(String reason) { submit(() -> discontinuity(reason, true)); }
-
-    private void discontinuity(String reason, boolean gap) {
-        discontinuity(reason, gap, -1);
-    }
+    @Override public void interrupt(String reason) { submit(() -> interrupt(reason, -1)); }
+    @Override public void reset(String reason) { submit(() -> endSegment(reason, true)); }
 
     private void diagnostic(String type, String reason, long next) {
         long delay = lastSample < 0 ? -1 : SystemClock.elapsedRealtime() - lastDelivery;
@@ -256,15 +272,31 @@ public final class CaptureService extends Service implements SourceSink {
         catch (IOException ex) { fail(ex); }
     }
 
-    private void discontinuity(String reason, boolean gap, long next) {
-        if (gap && lastSample >= 0) gaps++;
-        if (lastSample >= 0 || !gap) diagnostic(gap ? "reset" : "wear", reason, next);
+    private void interrupt(String reason, long next) {
+        if (!boundaryPending && lastSample >= 0) {
+            ++gaps;
+            diagnostic("interrupt", reason, next);
+        }
+        boundaryPending = true;
+        earliestLabel = Long.MAX_VALUE;
+        awaitingFrame = true;
+        model.interrupt();
+        status = reason;
+        publish();
+    }
+
+    private void endSegment(String reason, boolean gap) {
+        if (gap && lastSample >= 0 && !boundaryPending) gaps++;
+        if (lastSample >= 0 || !gap) diagnostic(gap ? "reset" : "wear", reason, -1);
         delivery.reset();
+        boundaryPending = false;
         lastSample = -1;
         hz = 0;
         size = 0;
         awaitingFrame = true;
-        if (!gap) frames.clear();
+        previousPose = WristRecognizer.UNKNOWN;
+        previousScore = 0;
+        earliestLabel = Long.MAX_VALUE;
         model.reset();
         status = reason;
         publish();
@@ -273,6 +305,7 @@ public final class CaptureService extends Service implements SourceSink {
     private void saveLabel(Intent i) {
         if (delivery.stale() || awaitingFrame) return;
         long when = i.getLongExtra("when", 0);
+        if (when < earliestLabel || !replay && System.currentTimeMillis() - when > 8000) return;
         for (Frame f : frames) if (f.timeMs == when) {
             try {
                 String value = i.getStringExtra("value");
@@ -287,16 +320,29 @@ public final class CaptureService extends Service implements SourceSink {
     private void publish() {
         if (closing) return;
         published = SystemClock.elapsedRealtime();
+        if (!replay && log != null) updatePrior(System.currentTimeMillis());
         Demo.latest = view(true);
     }
 
+    private void updatePrior(long now) {
+        Frame last = frames.isEmpty() ? null : frames.get(frames.size()-1);
+        float value = last != null && (awaitingFrame || delivery.stale())
+                ? WristRecognizer.carryReliability(previousPose, previousScore, now - last.timeMs) : 0;
+        if (value < WristRecognizer.MIN_CARRY) value = 0;
+        if (value == loggedPrior && (value == 0 || priorTime == last.timeMs)) return;
+        if (value > 0) priorTime = last.timeMs;
+        loggedPrior = value;
+        try { log.prior(now, priorTime, value == 0 ? WristRecognizer.UNKNOWN : previousPose, value); }
+        catch (IOException ex) { fail(ex); }
+    }
+
     private Snapshot view(boolean running) {
-        boolean recent = running && lastSample >= 0 && !delivery.stale()
+        boolean recent = running && lastSample >= 0 && !boundaryPending && !delivery.stale()
                 && SystemClock.elapsedRealtime() - lastDelivery <= 7000;
         return new Snapshot(running, replay, worn != null, Boolean.TRUE.equals(worn), status,
                 replay ? "합성 신호" : LiveSource.name(), label, recent ? hz : 0f, gaps, count,
                 Arrays.copyOf(plot, recent || replay ? size : 0), frames,
-                !replay && (awaitingFrame || delivery.stale()), recent);
+                !replay && (awaitingFrame || delivery.stale()), recent, previousPose, previousScore);
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -308,6 +354,10 @@ public final class CaptureService extends Service implements SourceSink {
         Snapshot prior = Demo.latest;
         loop.post(() -> {
             try {
+                if (loggedPrior > 0) {
+                    previousPose = WristRecognizer.UNKNOWN;
+                    updatePrior(System.currentTimeMillis());
+                }
                 if (live != null) live.close();
             } finally {
                 try {

@@ -204,6 +204,30 @@ public final class DashboardTest {
         assertNotNull(text(ui.screen, "판정 맞음"));
     }
 
+    @Test public void historyIsVisibleButNotActionableDuringRecovery() throws IOException {
+        Dashboard ui = screen(false);
+        Snapshot before = example(now - 6000);
+        Snapshot gap = new Snapshot(true, false, true, true, "새 판정 대기", "워치 가속도", "",
+                0f, 1, 650, new float[0], before.frames, true, false, 0, .99f);
+        ui.update(gap);
+        assertNotNull(text(ui.screen, "이전 자세 추정"));
+        assertNotNull(text(ui.screen, "서기 추정"));
+        assertNull(text(ui.screen, "판정 맞음"));
+        assertFalse(text(ui.screen, "눕는 중").isEnabled());
+        assertEquals(now, gap.timelineEnd(now));
+        assertTrue(gap.priorReliability(now) > .90f);
+        assertEquals(0f, gap.priorReliability(now+4001), 0f);
+        render(ui, "phone-gap", 390, 844, false);
+        List<Frame> after = new ArrayList<>(gap.frames);
+        after.add(new Frame(now, 0, 0, "앉기", "비이동", "", false, new float[13], .03f, 1f, 0));
+        ui.update(new Snapshot(true, false, true, true, "실시간 분석 중", "워치 가속도", "",
+                10f, 1, 700, new float[0], after));
+        assertNull(text(ui.screen, "서기 추정"));
+        assertNotNull(text(ui.screen, "판정 맞음"));
+        assertNotNull(text(ui.screen, "최근 전환   "));
+        assertTrue(clicks.isEmpty());
+    }
+
     @Test public void staleAndNewSession() {
         Dashboard ui = screen(false);
         ui.update(example(now - 60_000));

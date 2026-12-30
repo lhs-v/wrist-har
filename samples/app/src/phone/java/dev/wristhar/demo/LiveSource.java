@@ -10,7 +10,6 @@ import com.google.android.gms.wearable.MessageEvent;
 import com.google.android.gms.wearable.Node;
 import com.google.android.gms.wearable.NodeClient;
 import com.google.android.gms.wearable.Wearable;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -21,13 +20,15 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
     private final Handler worker = new Handler(Objects.requireNonNull(Looper.myLooper()));
     private final Context context;
     private final SourceSink sink;
+    private final BatchOrder order;
+    private final Runnable releasePending = this::drain;
     private MessageClient messages;
     private NodeClient nodes;
     private boolean active, busy;
     private String peer;
-    private long session, lastContact, lastSample;
+    private long session, lastContact;
+    private long scheduled = Long.MAX_VALUE;
     private boolean receiving;
-    private int wear = -1;
 
     public static String name() { return "연결된 워치"; }
     public static boolean prepare(Activity activity) { return true; }
@@ -36,6 +37,7 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
     public LiveSource(Context context, SourceSink sink) {
         this.context = context.getApplicationContext();
         this.sink = sink;
+        order = new BatchOrder(sink);
     }
 
     public void start() {
@@ -104,7 +106,6 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
             peer = ordered.get((current + 1) % ordered.size()).getId();
             session = UUID.randomUUID().getMostSignificantBits();
             lastContact = now;
-            lastSample = -1;
             sink.status("워치에서도 실시간 측정을 시작해 주세요");
         }
         busy = true;
@@ -121,6 +122,9 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
     }
 
     private void detach() {
+        worker.removeCallbacks(releasePending);
+        scheduled = Long.MAX_VALUE;
+        order.clear();
         if (peer == null) return;
         try {
             messages.sendMessage(peer, Wire.STOP, Wire.request(session));
@@ -129,9 +133,8 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
         }
         peer = null;
         session = 0;
-        wear = -1;
         if (receiving) {
-            sink.reset("워치 수신 중단");
+            sink.endSession("워치 수신 중단");
             sink.unknownWear();
         }
         receiving = false;
@@ -139,22 +142,28 @@ public final class LiveSource implements MessageClient.OnMessageReceivedListener
 
     @Override public void onMessageReceived(MessageEvent event) {
         if (!active || !Wire.SAMPLES.equals(event.getPath()) || !event.getSourceNodeId().equals(peer)) return;
-        ByteBuffer in = Wire.decode(event.getData(), session);
-        if (in == null) return;
-        int next = in.get();
-        if (in.getLong(in.position()) <= lastSample) return;
-        lastContact = SystemClock.elapsedRealtime();
-        if (!receiving) sink.status("워치에서 수신 중");
-        receiving = true;
-        if (wear != next) {
-            wear = next;
-            if (wear == -1) sink.unknownWear();
-            else sink.wear(wear == 1);
+        long now = SystemClock.elapsedRealtime();
+        if (order.receive(event.getData(), session, now)) {
+            lastContact = now;
+            receiving = true;
         }
-        while (in.hasRemaining()) {
-            lastSample = in.getLong();
-            sink.sample(lastSample, in.getLong(), in.getFloat(), in.getFloat(), in.getFloat());
-        }
+        schedule();
+    }
+
+    private void drain() {
+        scheduled = Long.MAX_VALUE;
+        if (!active || peer == null) return;
+        order.drain(SystemClock.elapsedRealtime());
+        schedule();
+    }
+
+    private void schedule() {
+        long deadline = order.deadline();
+        if (deadline == scheduled) return;
+        worker.removeCallbacks(releasePending);
+        scheduled = deadline;
+        if (deadline != Long.MAX_VALUE)
+            worker.postDelayed(releasePending, Math.max(0, deadline - SystemClock.elapsedRealtime()));
     }
 
     @Override public void close() {

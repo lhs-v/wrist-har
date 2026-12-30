@@ -27,6 +27,9 @@ final class Journal {
             columns.append(",raw").append(i).append(",filtered").append(i);
         }
         append("states", columns.toString(), row.toString());
+        append("continuity", "time_ms,source_ns,history_valid,history_missing,max_gap_ns,interruption",
+                frame.timeMs + "," + result.timeNs + "," + result.historyWindows + "," + result.missingWindows
+                        + "," + result.gapNs + "," + result.interrupted);
         if (prefix.equals("live-")) append("timing", "time_ms,source_ns,completed_ms,delay_ms",
                 frame.timeMs + "," + result.timeNs + "," + frame.completedMs + ","
                         + (frame.completedMs - frame.timeMs));
@@ -42,6 +45,10 @@ final class Journal {
         append("diagnostics", "time_ms,type,reason,last_sample_ns,reference_ns,quiet_ms,gaps",
                 wall + "," + type + "," + reason.replaceAll("[,\\r\\n]", " ") + "," + previous + "," + next
                         + "," + quiet + "," + gaps);
+    }
+
+    void prior(long wall, long decision, int pose, float reliability) throws IOException {
+        append("prior", "time_ms,decision_ms,pose,reliability", wall + "," + decision + "," + pose + "," + reliability);
     }
 
     void response(long decision, long response, String value) throws IOException {

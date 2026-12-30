@@ -54,7 +54,7 @@ final class ChartView extends View {
         });
     }
 
-    void update(Snapshot next) {
+    void update(Snapshot next, long now) {
         if (trace == Trace.ACCELERATION) {
             xyz = next.xyz;
             float peak = 10;
@@ -66,9 +66,9 @@ final class ChartView extends View {
                 min = "−" + limit;
             }
         } else {
+            long latest = next.timelineEnd(now);
+            if (frames == next.frames && end == latest) return;
             frames = next.frames;
-            long latest = frames.isEmpty() ? 0 : frames.get(frames.size() - 1).timeMs;
-            if (end == latest) return;
             end = latest;
             for (int i = 0; i < 3; i++) {
                 date.setTime(end - SPAN + i * SPAN / 2);

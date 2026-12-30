@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import dev.wristhar.sdk.WristRecognizer;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -192,7 +193,7 @@ final class Dashboard {
         LinearLayout timeline = panel(section, 12);
         text(timeline, "최근 1분", 18, INK, true, 0);
         plot(timeline, ChartView.Trace.ACTIVITY, 134);
-        text(timeline, "주황 원은 검출기 실행, 흰 삼각형은 검출 시각", 13, SUBTLE, false, 8);
+        text(timeline, "빈칸은 판정 없음 · 주황 원은 검출기 실행 · 흰 삼각형은 검출 시각", 13, SUBTLE, false, 8);
         transitions = text(timeline, "", 14, INK, false, 10);
     }
 
@@ -336,16 +337,18 @@ final class Dashboard {
         return "측정  " + at + String.format(Locale.KOREA, "  ·  판정까지 %.1f초", delay / 1000.0);
     }
 
-    private void updateEvents(List<Frame> frames) {
+    private void updateEvents(List<Frame> frames, long end) {
         StringBuilder items = new StringBuilder();
         long previous = 0;
         int visible = 0;
         String latest = "";
         for (int i = frames.size() - 1; i >= 0; i--) {
             Frame f = frames.get(i);
+            if (f.timeMs <= end - 60_000) break;
+            if (f.eventMs <= end - 60_000) continue;
             if (f.eventMs <= 0 || f.eventMs == previous || f.event.isEmpty()) continue;
             if (latest.isEmpty()) latest = time(f.eventMs) + "  " + f.event;
-            if (shown.timeMs - f.eventMs < 60_000 && visible++ < 3) {
+            if (visible++ < 3) {
                 if (items.length() > 0) items.append('\n');
                 items.append(time(f.eventMs)).append("   ").append(f.event)
                         .append("   ").append(String.format(Locale.KOREA, "%.1f%%", f.eventScore * 100));
@@ -382,7 +385,7 @@ final class Dashboard {
             welcome.setVisibility(data.running || shown != null ? View.GONE : View.VISIBLE);
             details.setVisibility(data.running || shown != null ? View.VISIBLE : View.GONE);
             plots.setVisibility(details.getVisibility());
-            for (ChartView chart : charts) chart.update(data);
+            for (ChartView chart : charts) chart.update(data, now);
         }
         String origin = data.replay && (data.running || newest != null) ? "예시 재생" : data.running ? data.source : liveName;
         write(heading, round && data.running ? (data.replay ? "예시 재생" : "실시간") : "손목 상태");
@@ -402,14 +405,21 @@ final class Dashboard {
             return;
         }
         String at = time(shown.timeMs);
-        write(received, decisionTime(data.replay, stale, now));
+        float reliability = data.historical ? data.priorReliability(now) : 0;
+        boolean carry = reliability >= WristRecognizer.MIN_CARRY;
+        String previous = "이전 자세 추정 · " + elapsed(now - shown.timeMs) + " 전";
+        write(received, carry ? previous : decisionTime(data.replay, stale, now));
         received.setTextColor(stale ? AMBER : SUBTLE);
-        poseIcon.show(shown.pose);
-        movementIcon.show(shown.movement);
-        write(poseText, shown.pose);
-        write(moveText, shown.movement);
-        write(held, round ? "" : (stale ? "당시 유지 시간  " : "유지  ") + elapsed(shown.durationMs));
-        updateEvents(data.frames);
+        boolean waiting = stale && data.running && !data.replay;
+        String posture = waiting && !carry ? "보류" : shown.pose;
+        String movement = waiting ? "보류" : shown.movement;
+        poseIcon.show(posture);
+        movementIcon.show(movement);
+        write(poseText, carry ? posture + " 추정" : posture);
+        write(moveText, waiting ? "대기" : movement);
+        write(held, round ? "" : waiting ? "마지막 판정  " + at + "  ·  " + shown.pose + " / " + shown.movement
+                : (stale ? "당시 유지 시간  " : "유지  ") + elapsed(shown.durationMs));
+        updateEvents(data.frames, data.timelineEnd(now));
         write(target, (stale ? "지난 판정  " : "직접 확인  ") + at);
         String s = data.lastLabel;
         write(saved, labelled == shown.timeMs ? "이 구간 기록함" : s.isEmpty() ? "" : "기록  " + s);
@@ -417,13 +427,13 @@ final class Dashboard {
             b.setEnabled(acceptsLabels && shown.timeMs != labelled);
             b.setAlpha(b.isEnabled() ? 1f : .6f);
         }
-        write(latency, String.format(Locale.KOREA, "모델 추론 %.2f ms", shown.inferenceMs));
+        write(latency, String.format(Locale.KOREA, (waiting ? "직전 " : "") + "모델 추론 %.2f ms", shown.inferenceMs));
         String gate = shown.triggered ? "검출기 실행" : "검출기 생략";
-        write(condition, String.format(Locale.KOREA, "Δa %.3f g · %s", shown.deltaG, gate));
+        write(condition, waiting ? "" : String.format(Locale.KOREA, "Δa %.3f g · %s", shown.deltaG, gate));
         if (!round) {
             String[] names = { "서기", "앉기", "눕기", "비이동", "걷기", "기타 이동" };
             for (int i = 0; i < names.length; i++) {
-                write(scoreLabels[i], names[i] + " " + Math.round(100 * shown.probs[i]) + "%");
+                write(scoreLabels[i], waiting ? "" : names[i] + " " + Math.round(100 * shown.probs[i]) + "%");
             }
         }
     }

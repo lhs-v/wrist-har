@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "model": "G",
   "split": 0,
   "opset": 17,
@@ -54,7 +54,7 @@
   "raw": 0.2,
   "state": {
     "file": "state_model.onnx",
-    "sha256": "e31520c56d4fe4d0479684fc2494a2b6642ce9a399c3dd6c9f2185933bf3e50b",
+    "sha256": "5406f2ef4ef624cb861c7b48c1758339b81bf8e4abd662ea6858f305c3ab3d0e",
     "params": 86013,
     "inputs": {
       "wave": [
@@ -79,6 +79,11 @@
         30
       ],
       "filled": [
+        1
+      ],
+      "history_mask": [
+        1,
+        47,
         1
       ]
     },
